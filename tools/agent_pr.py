@@ -20,11 +20,15 @@ In order, stopping at the first refusal (exit 1) or cannot-tell (exit 2):
   5. push, open the PR with the agent-pr marker, the review, the block and the attribution;
   6. arm auto-merge (gh pr merge --auto --squash) ONLY when ALL of these hold, else the PR stays open, unarmed:
      - the repo allows auto-merge;
-     - its base branch has required status checks, and EVERY check that ran on the base's head is required or is a
-       sub-job of the required merge gate (5ai: "every check on the head" green, not only the required ones);
+     - its base branch has required status checks, and EVERY check that ran on the base's head or has started on
+       this PR's head is required or is a sub-job of the required merge gate (5ai: "every check on the head" green).
+       A PR-only check that has not started yet is not seen here: the watcher refuses the post-merge block of any PR
+       that merged with a head check not green, and alerts;
      - branch protection requires conversation resolution (5ai: no merge while a reviewer question is open);
      - the PR (file list read back from GitHub after the push, renames as delete + add) touches no HELD path.
-     Then read back the armed state.
+     Then read back the armed state. On ANY refusal the PR is disarmed (--disable-auto) and that is read back, so a
+     re-run never leaves an earlier arming in place. Holds are enforced HERE and DETECTED by the watcher; GitHub itself
+     does not refuse them until CODEOWNERS plus code-owner review exist on the held paths (proposed, his call).
 The marker carries block_sha256 of the post-merge block, so a block edited after the review is refused by the watcher.
 Then it exits. It never waits for CI and never merges by itself.
 """
@@ -42,7 +46,7 @@ HERE = Path(__file__).resolve().parent
 GATE = HERE / "gate.py"
 MARKER = '<!-- agent-pr v1 agent="{agent}" session="{session}"{extra} -->'
 #: Kept in step with life-os agent_pr_spec.KINDS. A kind missing here only fails early; the watcher is the gate.
-KNOWN_KINDS = ("checkout_ff", "windmill_push", "windmill_enable", "register_apply", "drift_check", "verify_log")
+KNOWN_KINDS = ("checkout_ff", "windmill_push", "windmill_enable", "drift_check", "verify_log")
 #: (repo, path regex) the agent may open but never arm. The SAME list as life-os agent_pr_spec.HELD (the watcher
 #: alerts on an armed or merged one): 5ai's holds plus the gate code, which auto-merge must never widen by itself.
 HELD = (
@@ -120,7 +124,7 @@ def uncovered(required: list[str], ran: list[str]) -> list[str]:
     return sorted({c for c in ran if c not in required and not any(c.startswith(g) for g in gate_prefixes)})
 
 
-def readiness(repo: str, base: str, cwd: Path) -> str | None:
+def readiness(repo: str, base: str, cwd: Path, pr_head: str | None = None) -> str | None:
     """None when GitHub auto-merge here means 'merge when every check is green'; else the reason not to arm."""
     info = json.loads(sh(["gh", "api", f"repos/{repo}"], cwd))
     if not info.get("allow_auto_merge"):
@@ -145,11 +149,22 @@ def readiness(repo: str, base: str, cwd: Path) -> str | None:
     ran = [c["name"] for c in runs.get("check_runs") or []] + [c["context"] for c in statuses.get("statuses") or []]
     if runs.get("total_count", 0) > len(runs.get("check_runs") or []):
         return f"{repo}:{base} has more check runs than one page; cannot tell they are all required"
+    if pr_head:  # PR-only or path-filtered workflows never run on the base: count what started on this PR too
+        pr_runs = json.loads(sh(["gh", "api", f"repos/{repo}/commits/{pr_head}/check-runs?per_page=100"], cwd))
+        ran += [c["name"] for c in pr_runs.get("check_runs") or []]
     left = uncovered(required, ran)
     if left:
         return (f"{repo}:{base} runs checks that are not required ({', '.join(left[:6])}); auto-merge would not wait "
                 "for them. Propose making them required")
     return None
+
+
+def disarm(pr_url: str, cwd: Path) -> None:
+    """A refusal on a PR that an earlier run armed must not leave it armed. Read back; cannot tell is a Stop."""
+    subprocess.run(["gh", "pr", "merge", pr_url, "--disable-auto"], cwd=str(cwd), capture_output=True, text=True)
+    armed = sh(["gh", "pr", "view", pr_url, "--json", "autoMergeRequest", "-q", ".autoMergeRequest.mergeMethod"], cwd)
+    if armed:
+        raise Stop(f"agent_pr: {pr_url} is still armed ({armed}) after --disable-auto; disarm it by hand")
 
 
 def cmd_open(a: argparse.Namespace) -> int:
@@ -187,13 +202,16 @@ def cmd_open(a: argparse.Namespace) -> int:
     files = [f["path"] for f in listing.get("files") or []]
     local = sh(["git", "diff", "--name-only", "--no-renames", f"{a.remote}/{a.base}...HEAD"], repo_dir).splitlines()
     if listing.get("changedFiles", -1) != len(files):
+        disarm(pr_url, repo_dir)
         print("agent_pr: NOT armed: GitHub's file list is paginated or unreadable; cannot tell which paths it touches")
         return 2
     held = held_paths(repo, sorted(set(files) | set(local)))
+    head = sh(["git", "rev-parse", "HEAD"], repo_dir)
     why = (f"touches paths held for Cristian's word (5ai): {', '.join(held[:5])}" if held
-           else readiness(repo, a.base, repo_dir))
+           else readiness(repo, a.base, repo_dir, pr_head=head))
     if why:
-        print(f"agent_pr: NOT armed: {why}. The PR stays open for a person; the watcher does not see unarmed repos.")
+        disarm(pr_url, repo_dir)
+        print(f"agent_pr: NOT armed: {why}. The PR stays open for a person.")
         return 1
     sh(["gh", "pr", "merge", pr_url, "--auto", "--squash"], repo_dir)
     armed = sh(["gh", "pr", "view", pr_url, "--json", "autoMergeRequest", "-q", ".autoMergeRequest.mergeMethod"], repo_dir)
