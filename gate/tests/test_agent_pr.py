@@ -46,7 +46,27 @@ def test_held_paths():
 def test_body_carries_marker_review_block_and_attribution():
     b = ap.compose_body("What it does.", "Reviewed by X: verdict ok.", "- kind: checkout_ff\n  target: life-os",
                         "Claude Code", "cc-1")
-    assert b.startswith('<!-- agent-pr v1 agent="Claude Code" session="cc-1" -->')
+    assert b.startswith('<!-- agent-pr v1 agent="Claude Code" session="cc-1" block_sha256="')
+    assert ap.block_hash("- kind: checkout_ff\n  target: life-os") in b.splitlines()[0]
     assert "## Independent review" in b and "```post-merge\n- kind: checkout_ff" in b
     assert "Agent-authored PR" in b and "Generated with [Claude Code]" in b
     assert "```post-merge" not in ap.compose_body("x", "y" * 50, None, "a", "s")
+
+
+def test_held_covers_gate_code():
+    assert ap.held_paths("salucallc/life-os", ["agent_pr_spec.py"]) == ["agent_pr_spec.py"]
+    assert ap.held_paths("salucallc/social-publisher", ["clause_registry.py", "crosspost_5al.py"]) == [
+        "clause_registry.py", "crosspost_5al.py"]
+
+
+def test_uncovered_checks():
+    req = ["gate / Merge gate all"]
+    assert ap.uncovered(req, ["gate / Merge gate all", "gate / Merge gate (secrets)"]) == []
+    assert ap.uncovered(req, ["gate / Merge gate all", "gitleaks"]) == ["gitleaks"]
+    assert ap.uncovered(["gitleaks", "test"], ["gitleaks", "test", "gate / Merge gate (x)"]) == ["gate / Merge gate (x)"]
+
+
+def test_block_hash_matches_the_watchers_definition():
+    # life-os agent_pr_spec.block_hash: sha256 of text with CRLF folded, stripped
+    import hashlib
+    assert ap.block_hash("a\r\nb\n") == hashlib.sha256(b"a\nb").hexdigest()
