@@ -121,6 +121,7 @@ jobs:
           PYTHONPATH: .merge-gate
           GH_TOKEN: ${{ github.token }}
           # Every gate check but docs, which runs as its own job (repo-docs.yml) on public repos only.
+          # yamllint disable-line rule:line-length
           CHECKS: "secrets,paths,control-chars,style,test-markers,claims,packaging,licence,ci-hygiene,deps,security,log-redaction,consistency,mutation,bandit,semgrep,branch-protection"
           BASE_REF: ${{ github.base_ref }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
