@@ -1657,6 +1657,83 @@ class Semgrep(Base):
         self.assertIn("GATE_SEMGREP_CPUS", " ".join(res.notes))
         run.assert_not_called()
 
+    def _light(self, scope="changed", base="main"):
+        """A repo with one commit on a branch off main, run through run_semgrep with a fake semgrep."""
+        import types
+        from unittest import mock
+
+        from gate.checks import sast as sast_mod
+        from gate.core import Repo as CoreRepo
+
+        repo = GateRepo(dict(CLEAN_PY))
+        self.addCleanup(repo.close)
+        repo._git("checkout", "-q", "-b", "feature")
+        repo.write({"src/new.py": "def f():\n    return 1\n"})
+        repo.commit("feature")
+        clean = mock.Mock(returncode=0, stdout=json.dumps({"results": [], "errors": []}), stderr="")
+        real = subprocess.run
+        semgrep_calls = []
+
+        def fake(argv, *a, **kw):  # git runs for real; only the semgrep call is faked
+            if argv and argv[0] == "semgrep":
+                semgrep_calls.append(argv)
+                return clean
+            return real(argv, *a, **kw)
+
+        with mock.patch.object(sast_mod, "semgrep_command", return_value=(["semgrep"], "")):
+            with mock.patch.object(sast_mod.subprocess, "run", side_effect=fake):
+                res = sast_mod.run_semgrep(CoreRepo(repo.path, base_ref=base),
+                                           types.SimpleNamespace(offline=False, semgrep_scope=scope))
+        run = mock.Mock(call_args=((semgrep_calls[-1],), {}) if semgrep_calls else None)
+        run.assert_not_called = lambda: self.assertEqual(semgrep_calls, [])
+        return res, run, sast_mod
+
+    def test_pr_light_scans_only_changed_files_with_the_focused_packs(self):
+        """Cristian, 2026-12-03: a lighter scan on PRs, the full scan nightly. The light run names the changed files
+        as targets (never "."), uses SEMGREP_PR_CONFIGS, and keeps the secrets and injection packs."""
+        res, run, sast_mod = self._light()
+        self.assertEqual(res.status, "pass", res.notes)
+        argv = run.call_args[0][0]
+        self.assertEqual(argv[argv.index("--") + 1:], ["src/new.py"], argv)
+        packs = [argv[i + 1] for i, a in enumerate(argv) if a == "--config"]
+        self.assertEqual(tuple(packs), sast_mod.SEMGREP_PR_CONFIGS)
+        self.assertIn("p/secrets", packs)
+        self.assertIn("p/owasp-top-ten", packs)
+        self.assertTrue(getattr(res, "partial_scope", False))
+
+    def test_full_scope_scans_the_tree_with_every_pack(self):
+        res, run, sast_mod = self._light(scope="full")
+        argv = run.call_args[0][0]
+        self.assertEqual(argv[argv.index("--") + 1:], ["."], argv)
+        self.assertEqual(tuple(argv[i + 1] for i, a in enumerate(argv) if a == "--config"), sast_mod.SEMGREP_CONFIGS)
+        self.assertFalse(getattr(res, "partial_scope", False))
+
+    def test_pr_light_without_a_resolvable_base_is_cannot_tell(self):
+        res, run, _ = self._light(base=None)
+        self.assertEqual(res.status, "cannot-tell", res.notes)
+        run.assert_not_called()
+        res, run, _ = self._light(base="origin/no-such-branch")
+        self.assertEqual(res.status, "cannot-tell", res.notes)
+        run.assert_not_called()
+
+    def test_an_unknown_scope_is_cannot_tell_not_a_default(self):
+        res, run, _ = self._light(scope="lite")
+        self.assertEqual(res.status, "cannot-tell", res.notes)
+        run.assert_not_called()
+
+    def test_merge_gate_passes_the_light_scope_on_pull_requests_only(self):
+        wf = (ROOT / ".github" / "workflows" / "merge-gate.yml").read_text(encoding="utf-8")
+        self.assertIn('if [ "$EVENT" = "pull_request" ]; then args+=(--semgrep-scope changed); fi', wf)
+
+    def test_a_light_scan_cannot_call_baseline_entries_fixed_or_write_a_baseline(self):
+        repo = GateRepo(dict(CLEAN_PY))
+        self.addCleanup(repo.close)
+        out = subprocess.run([sys.executable, "-m", "gate", "baseline", "--repo", str(repo.path), "--only", "semgrep",
+                              "--semgrep-scope", "changed", "--base-ref", "main"], cwd=ROOT, capture_output=True,
+                             text=True, encoding="utf-8")
+        self.assertEqual(out.returncode, 2, out.stderr)
+        self.assertIn("full semgrep scope", out.stderr)
+
     def test_timed_out_docker_scan_removes_its_container(self):
         """Killing the docker CLI on timeout leaves the container running. The gate removes it
         by name, and the result is still cannot tell."""

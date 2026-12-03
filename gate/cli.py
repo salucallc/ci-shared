@@ -206,7 +206,9 @@ def apply_baseline(repo: Repo, results: list[Result], cfg_result: Result, base_r
     # the first consumer to adopt the gate with a baseline: fourteen jobs each reported
     # the one check that had one. A warning that always fires is read as noise, and the
     # run where it means something is then missed.
-    ran = {r.check for r in results} - NO_BASELINE
+    # A PR-light semgrep run (`--semgrep-scope changed`) saw only the changed files with fewer packs, so it cannot
+    # say an entry is fixed either.
+    ran = {r.check for r in results if not getattr(r, "partial_scope", False)} - NO_BASELINE
     stale = {(c, i) for (c, i) in entries if c in ran} - used
     if stale:
         cfg_result.add(WARN, f"GATE-3: {len(stale)} baseline entr{'y is' if len(stale) == 1 else 'ies are'} fixed; "
@@ -453,6 +455,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--whole-repo", action="store_true", help="secrets: no base; every commit of every ref is the change "
                     "and every finding blocks (a repo's first push, or a full audit)")
     ap.add_argument("--repo-slug")
+    ap.add_argument("--semgrep-scope", choices=["full", "changed"], default="full",
+                    help="semgrep: full (default; the nightly and local scan) or changed (PR-light: the files the change "
+                         "touched, focused packs; needs --base-ref)")
     ap.add_argument("--branch")
     ap.add_argument("--visibility", choices=["public", "private"])
     ap.add_argument("--today", help=argparse.SUPPRESS)
@@ -502,6 +507,9 @@ def main(argv: list[str] | None = None) -> int:
             names.remove("branch-protection")
     if "docs" in names or "paths" in names:
         a.visibility = visibility(repo, a)
+    if a.command == "baseline" and a.semgrep_scope != "full":
+        print("gate: `baseline` needs the full semgrep scope; a PR-light scan cannot record the debt", file=sys.stderr)
+        return 2
     results = run_checks(repo, names, a)
     if a.command == "baseline":
         return write_baseline(repo, results, cfg, today)

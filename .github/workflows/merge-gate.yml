@@ -15,6 +15,8 @@
 #   on:
 #     pull_request:
 #     workflow_dispatch:
+#     schedule:
+#       - cron: "<m> <9-12> * * *"   # the nightly FULL semgrep scan, 01:00-05:00 PT; stagger the minute per repo
 #   permissions:
 #     contents: read
 #   jobs:
@@ -27,6 +29,11 @@
 # runs-on: a single label ("ubuntu-24.04", "nas00") or a JSON list ('["self-hosted","linux","nas00"]').
 # The org variable CI_RUNNER (private repos) is "nas00" while the self-hosted runners carry the load
 # (saluca-handoff KB/workflows/ci-self-hosted-runner.md); deleting it sends every caller back to hosted.
+#
+# Semgrep scope (Cristian, 2026-12-03: "lighter scan is ok... we can be slower on the nas.. but so long as we stay
+# continuous"): a pull_request run scans only the changed files with the focused packs (`--semgrep-scope changed`, see
+# SEMGREP_PR_CONFIGS in gate/checks/sast.py); every other event (the nightly schedule, workflow_dispatch) runs the full
+# scan of the whole tree. gitleaks and the secrets check are the same on every event.
 #
 # Require ONE status check in branch protection: "gate / Merge gate all" (the fan-in). It fails
 # when any job fails, is cancelled, or is skipped when it should have run.
@@ -71,7 +78,8 @@ jobs:
   checks:
     name: Merge gate (checks)
     runs-on: ${{ startsWith(inputs.runs-on, '[') && fromJSON(inputs.runs-on) || inputs.runs-on }}
-    timeout-minutes: 45
+    # A PR run is light; the nightly full scan on the capped nas00 runners may take far longer.
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 45 || 180 }}
     permissions:
       contents: read
     outputs:
@@ -154,6 +162,8 @@ jobs:
             args+=(--base-ref "origin/${DEFAULT_BRANCH}")
           fi
           if [ "$VISIBILITY" = "private" ] || [ "$VISIBILITY" = "public" ]; then args+=(--visibility "$VISIBILITY"); fi
+          # PR-light semgrep on a pull request (needs the --base-ref set above; no base is cannot tell); full otherwise.
+          if [ "$EVENT" = "pull_request" ]; then args+=(--semgrep-scope changed); fi
           python -m gate "${args[@]}"
 
   docs:

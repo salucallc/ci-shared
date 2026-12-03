@@ -59,6 +59,18 @@ SEMGREP_VERSION = "1.160.0"
 # cannot tell rather than a note.
 SEMGREP_TIMEOUT_SECONDS = "0"
 SEMGREP_CONFIGS = ("p/owasp-top-ten", "p/python", "p/secrets", "p/ci")
+# PR-light scope (Cristian, 2026-12-03: "lighter scan is ok... we can be slower on the nas.. but so long as we stay
+# continuous"). On a pull request merge-gate.yml passes `--semgrep-scope changed`: semgrep scans ONLY the tracked files
+# the PR changed (merge-base(base, HEAD)..working tree), with the focused packs below: secrets, the OWASP top ten
+# (injection, broken auth, crypto misuse) and the CI workflow injection rules. p/python (the broadest pack, mostly
+# language hygiene) is left to the FULL scan, which runs nightly on each repo's integration branch (`schedule:` in the
+# caller; the default scope). gitleaks and the secrets check are never scoped this way. A changed scope with no base
+# is cannot tell, never a full pass, and `gate baseline` refuses it (a partial scan cannot record the debt).
+SEMGREP_PR_CONFIGS = ("p/owasp-top-ten", "p/secrets", "p/ci")
+SEMGREP_SCOPES = ("full", "changed")
+# More changed files than this and the target list is the whole tree (the focused packs still apply): the argv stays
+# short, and a PR that large is not the case the light scope saves time on.
+SEMGREP_MAX_CHANGED_TARGETS = 400
 SEMGREP_SEVERITY = "ERROR"
 SEMGREP_IMAGE = f"semgrep/semgrep:{SEMGREP_VERSION}"
 # Resource caps (2026-11-18). A Docker semgrep scan of one worktree took about 7 of the
@@ -448,26 +460,67 @@ def run_bandit(repo: Repo, opts) -> Result:
     return r
 
 
-def semgrep_argv(cmd: list[str]) -> list[str]:
+def semgrep_argv(cmd: list[str], configs: tuple[str, ...] = SEMGREP_CONFIGS,
+                 targets: list[str] | None = None) -> list[str]:
     """The full argument list, so the flags are one testable thing rather than a literal in a call."""
     args = []
-    for c in SEMGREP_CONFIGS:
+    for c in configs:
         args += ["--config", c]
     return cmd + args + [f"--severity={SEMGREP_SEVERITY}", "--error", "--json", "--quiet",
                          "--disable-version-check", "--timeout", SEMGREP_TIMEOUT_SECONDS,
-                         "--jobs", str(semgrep_cpus()), "."]
+                         "--jobs", str(semgrep_cpus()), "--", *(targets or ["."])]
+
+
+def semgrep_scope(opts) -> str:
+    """full (the default) or changed. An unknown value raises: it is never silently a full or a light scan."""
+    scope = getattr(opts, "semgrep_scope", None) or "full"
+    if scope not in SEMGREP_SCOPES:
+        raise ValueError(f"semgrep scope {scope!r} is not one of {SEMGREP_SCOPES}")
+    return scope
+
+
+def changed_files(repo: Repo, tracked: set[str]) -> list[str]:
+    """Tracked files changed between merge-base(base, HEAD) and the working tree, deletions left out. Raises
+    RuntimeError when there is no base or it does not resolve: a light scan with no change to judge is cannot tell."""
+    if not repo.base_ref:
+        raise RuntimeError("--semgrep-scope changed needs --base-ref (the PR's base)")
+    base = repo.git("merge-base", repo.base_ref, "HEAD").strip()
+    out = repo.git("diff", "--name-only", "-z", "--diff-filter=ACMRT", base, binary=True)
+    names = {_norm(n.decode("utf-8", "replace")) for n in out.split(b"\0") if n}
+    return sorted(n for n in names if n in tracked)
 
 
 def run_semgrep(repo: Repo, opts) -> Result:
-    r = Result("semgrep", f"Generic SAST: semgrep {SEMGREP_VERSION} ({', '.join(SEMGREP_CONFIGS)}; {SEMGREP_SEVERITY})")
+    try:
+        scope = semgrep_scope(opts)
+    except ValueError as e:
+        return Result("semgrep", f"Generic SAST: semgrep {SEMGREP_VERSION}").cannot(str(e))
+    configs = SEMGREP_CONFIGS if scope == "full" else SEMGREP_PR_CONFIGS
+    r = Result("semgrep", f"Generic SAST: semgrep {SEMGREP_VERSION} ({', '.join(configs)}; {SEMGREP_SEVERITY}"
+               + ("" if scope == "full" else "; PR-light: changed files only, the full scan runs nightly") + ")")
     tracked = set(repo.tracked())
     if not tracked:
         return r.na("no tracked files")
     if getattr(opts, "offline", False):
         return r.cannot("--offline: semgrep fetches its rulepacks from the registry")
+    targets = None
+    if scope == "changed":
+        r.partial_scope = True  # apply_baseline: a partial scan cannot call a baseline entry fixed
+        try:
+            targets = changed_files(repo, tracked)
+        except RuntimeError as e:
+            return r.cannot(f"PR-light semgrep: {e}")
+        if not targets:
+            return r.na("PR-light: the change touches no tracked file (the nightly full scan judges the tree)")
+        r.notes.append(f"PR-light scope: {len(targets)} changed file(s), packs {', '.join(configs)}; "
+                       "the full scan runs nightly on the integration branch")
+        if len(targets) > SEMGREP_MAX_CHANGED_TARGETS:
+            r.notes.append(f"more than {SEMGREP_MAX_CHANGED_TARGETS} changed files: scanned the whole tree with the "
+                           "PR packs")
+            targets = None
     try:
         cmd, why = semgrep_command(repo.root)
-        argv = semgrep_argv(cmd) if cmd else None
+        argv = semgrep_argv(cmd, configs, targets) if cmd else None
     except ValueError as e:
         return r.cannot(str(e))
     if not cmd:
