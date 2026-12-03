@@ -63,8 +63,9 @@ SEMGREP_CONFIGS = ("p/owasp-top-ten", "p/python", "p/secrets", "p/ci")
 # continuous"). On a pull request merge-gate.yml passes `--semgrep-scope changed`: semgrep scans ONLY the tracked files
 # the PR changed (merge-base(base, HEAD)..working tree), with the focused packs below: secrets, the OWASP top ten
 # (injection, broken auth, crypto misuse) and the CI workflow injection rules. p/python (the broadest pack, mostly
-# language hygiene) is left to the FULL scan, which runs nightly on each repo's integration branch (`schedule:` in the
-# caller; the default scope). gitleaks and the secrets check are never scoped this way. A changed scope with no base
+# language hygiene) is left to the FULL scan (the default scope), which runs WEEKLY on the repos whose integration
+# branch changed (Cristian, 2026-12-03: "we can do weekly and only on those that have had recent changes"; dispatched
+# by saluca-windmill ci_minutes/weekly_full_scan.py). gitleaks and the secrets check are never scoped this way. A changed scope with no base
 # is cannot tell, never a full pass, and `gate baseline` refuses it (a partial scan cannot record the debt).
 SEMGREP_PR_CONFIGS = ("p/owasp-top-ten", "p/secrets", "p/ci")
 SEMGREP_SCOPES = ("full", "changed")
@@ -497,7 +498,7 @@ def run_semgrep(repo: Repo, opts) -> Result:
         return Result("semgrep", f"Generic SAST: semgrep {SEMGREP_VERSION}").cannot(str(e))
     configs = SEMGREP_CONFIGS if scope == "full" else SEMGREP_PR_CONFIGS
     r = Result("semgrep", f"Generic SAST: semgrep {SEMGREP_VERSION} ({', '.join(configs)}; {SEMGREP_SEVERITY}"
-               + ("" if scope == "full" else "; PR-light: changed files only, the full scan runs nightly") + ")")
+               + ("" if scope == "full" else "; PR-light: changed files only, the full scan runs weekly") + ")")
     tracked = set(repo.tracked())
     if not tracked:
         return r.na("no tracked files")
@@ -511,9 +512,9 @@ def run_semgrep(repo: Repo, opts) -> Result:
         except RuntimeError as e:
             return r.cannot(f"PR-light semgrep: {e}")
         if not targets:
-            return r.na("PR-light: the change touches no tracked file (the nightly full scan judges the tree)")
+            return r.na("PR-light: the change touches no tracked file (the weekly full scan judges the tree)")
         r.notes.append(f"PR-light scope: {len(targets)} changed file(s), packs {', '.join(configs)}; "
-                       "the full scan runs nightly on the integration branch")
+                       "the full scan runs weekly on changed repos")
         if len(targets) > SEMGREP_MAX_CHANGED_TARGETS:
             r.notes.append(f"more than {SEMGREP_MAX_CHANGED_TARGETS} changed files: scanned the whole tree with the "
                            "PR packs")

@@ -456,7 +456,7 @@ def main(argv: list[str] | None = None) -> int:
                     "and every finding blocks (a repo's first push, or a full audit)")
     ap.add_argument("--repo-slug")
     ap.add_argument("--semgrep-scope", choices=["full", "changed"], default="full",
-                    help="semgrep: full (default; the nightly and local scan) or changed (PR-light: the files the change "
+                    help="semgrep: full (default; the weekly and local scan) or changed (PR-light: the files the change "
                          "touched, focused packs; needs --base-ref)")
     ap.add_argument("--branch")
     ap.add_argument("--visibility", choices=["public", "private"])
