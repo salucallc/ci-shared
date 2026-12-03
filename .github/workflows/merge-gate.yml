@@ -15,8 +15,6 @@
 #   on:
 #     pull_request:
 #     workflow_dispatch:
-#     schedule:
-#       - cron: "<m> <9-12> * * *"   # the nightly FULL semgrep scan, 01:00-05:00 PT; stagger the minute per repo
 #   permissions:
 #     contents: read
 #   jobs:
@@ -32,7 +30,8 @@
 #
 # Semgrep scope (Cristian, 2026-12-03: "lighter scan is ok... we can be slower on the nas.. but so long as we stay
 # continuous"): a pull_request run scans only the changed files with the focused packs (`--semgrep-scope changed`, see
-# SEMGREP_PR_CONFIGS in gate/checks/sast.py); every other event (the nightly schedule, workflow_dispatch) runs the full
+# SEMGREP_PR_CONFIGS in gate/checks/sast.py); every other event (workflow_dispatch: the weekly full scan of changed repos, dispatched by
+# saluca-windmill ci_minutes/weekly_full_scan.py, Cristian 2026-12-03 "we can do weekly") runs the full
 # scan of the whole tree. gitleaks and the secrets check are the same on every event.
 #
 # Require ONE status check in branch protection: "gate / Merge gate all" (the fan-in). It fails
@@ -78,7 +77,7 @@ jobs:
   checks:
     name: Merge gate (checks)
     runs-on: ${{ startsWith(inputs.runs-on, '[') && fromJSON(inputs.runs-on) || inputs.runs-on }}
-    # A PR run is light; the nightly full scan on the capped nas00 runners may take far longer.
+    # A PR run is light; the weekly full scan on the capped nas00 runners may take far longer.
     timeout-minutes: ${{ github.event_name == 'pull_request' && 45 || 180 }}
     permissions:
       contents: read
