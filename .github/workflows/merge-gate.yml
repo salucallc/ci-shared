@@ -1,15 +1,20 @@
-# Reusable: the estate merge gate. Every automated requirement of the merge standard, one job each.
+# Reusable: the estate merge gate. Every automated requirement of the merge standard, in ONE job.
 #
 # The standard: saluca-handoff KB/workflows/repo-merge-gate.md (requirement ids SEC-1, CLM-3, ...).
-# The checks are gate/ in this repo; `python -m gate run` runs the same code before a push.
+# The checks are gate/ in this repo. The checks job runs `python -m gate bootstrap` and then ONE
+# `python -m gate run` over every check: the same code, tools and baseline as the local pre-push run.
+#
+# Why one job (2026-12-02): GitHub bills every job rounded UP to a whole minute. The old layout gave
+# each of 17 checks its own matrix job, plus detect and the fan-in, so one gate run on a private repo
+# cost about 20 billed minutes, and the org's 3,000 included minutes were gone on December 2nd.
+# Now a private repo pays for 2 jobs (checks + fan-in), plus one per test suite it has.
 #
 # Caller (in each repo, .github/workflows/merge-gate.yml). Repeat the SHA in gate-ref: a called
 # workflow cannot read the ref it was called at, and the gate code is checked out at that ref.
 #   name: merge-gate
 #   on:
 #     pull_request:
-#     push:
-#       branches: [main]
+#     workflow_dispatch:
 #   permissions:
 #     contents: read
 #   jobs:
@@ -17,6 +22,11 @@
 #       uses: salucallc/ci-shared/.github/workflows/merge-gate.yml@<sha>
 #       with:
 #         gate-ref: <sha>
+#         runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
+#
+# runs-on: a single label ("ubuntu-24.04", "nas00") or a JSON list ('["self-hosted","linux","nas00"]').
+# The org variable CI_RUNNER (private repos) is "nas00" while the self-hosted runners carry the load
+# (saluca-handoff KB/workflows/ci-self-hosted-runner.md); deleting it sends every caller back to hosted.
 #
 # Require ONE status check in branch protection: "gate / Merge gate all" (the fan-in). It fails
 # when any job fails, is cancelled, or is skipped when it should have run.
@@ -47,22 +57,21 @@ on:
         required: false
         default: true
       runs-on:
-        description: "Runner image."
+        description: "Runner: one label (ubuntu-24.04, nas00) or a JSON list of labels."
         type: string
         required: false
         default: ubuntu-24.04
 
 permissions: {}
 
-env:
-  GITLEAKS_VERSION: "8.30.1"
-  GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
-  PIP_AUDIT: "pip-audit==2.10.1"
+# The tool pins (gitleaks version and sha256, pip-audit, bandit, semgrep) live in gate/bootstrap.py and
+# gate/checks/, read by `python -m gate bootstrap`: one copy, shared with every local run.
 
 jobs:
-  detect:
-    name: Merge gate (detect)
-    runs-on: ${{ inputs.runs-on }}
+  checks:
+    name: Merge gate (checks)
+    runs-on: ${{ startsWith(inputs.runs-on, '[') && fromJSON(inputs.runs-on) || inputs.runs-on }}
+    timeout-minutes: 45
     permissions:
       contents: read
     outputs:
@@ -82,6 +91,8 @@ jobs:
           fi
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          fetch-depth: 0
       - name: Checkout gate code
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
         with:
@@ -97,63 +108,21 @@ jobs:
         env:
           PYTHONPATH: .merge-gate
         run: python -m gate detect --repo .
-
-  gate:
-    name: Merge gate (${{ matrix.check }})
-    needs: detect
-    runs-on: ${{ inputs.runs-on }}
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        # bandit and semgrep are gate checks (gate/checks/sast.py) since 2026-10-30, not calls to the
-        # standalone reusable SAST workflows: the same code a local `gate run` runs, so they read
-        # .gate-baseline.json and the two verdicts cannot disagree.
-        check: [secrets, paths, control-chars, style, test-markers, claims, packaging, licence, ci-hygiene, deps, security,
-                log-redaction, consistency, mutation, bandit, semgrep, branch-protection]
-    steps:
-      - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
-        with:
-          fetch-depth: 0
-      - name: Checkout gate code
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
-        with:
-          repository: salucallc/ci-shared
-          ref: ${{ inputs.gate-ref != '' && inputs.gate-ref || github.sha }}
-          path: .merge-gate
-      - name: Set up Python
-        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405  # v6.2.0
-        with:
-          python-version: "3.12"
-      - name: Install gitleaks (pinned version, verified checksum)
-        if: ${{ matrix.check == 'secrets' }}
-        run: |
-          set -euo pipefail
-          f="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-          curl -sSfL -o "${RUNNER_TEMP}/${f}" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${f}"
-          echo "${GITLEAKS_SHA256}  ${RUNNER_TEMP}/${f}" | sha256sum --check --strict
-          tar -xzf "${RUNNER_TEMP}/${f}" -C "${RUNNER_TEMP}" gitleaks
-          echo "GATE_GITLEAKS=${RUNNER_TEMP}/gitleaks" >> "$GITHUB_ENV"
-      - name: Install pip-audit (pinned)
-        if: ${{ matrix.check == 'deps' }}
-        run: python -m pip install "$PIP_AUDIT"
-      - name: Install bandit or semgrep (the version pinned in gate/checks/sast.py)
-        if: ${{ (matrix.check == 'bandit' || matrix.check == 'semgrep') && inputs.sast }}
+      - name: Install the pinned tools (gitleaks, pip-audit, bandit, semgrep; checksum-verified, own venvs)
         env:
           PYTHONPATH: .merge-gate
-          CHECK: ${{ matrix.check }}
+          SAST: ${{ inputs.sast }}
         run: |
           set -euo pipefail
-          # One pin, read from the gate code, so CI cannot install a version the local check refuses.
-          v="$(python -c "import os, gate.checks.sast as s; print(s.BANDIT_VERSION if os.environ['CHECK'] == 'bandit' else s.SEMGREP_VERSION)")"
-          python -m pip install "${CHECK}==${v}"
-      - name: Run the check
+          # The same installer a local run uses, so CI cannot hold a version the local check refuses.
+          if [ "$SAST" = "true" ]; then python -m gate bootstrap; else python -m gate bootstrap --no-sast; fi
+      - name: Run every check
         env:
           PYTHONPATH: .merge-gate
           GH_TOKEN: ${{ github.token }}
-          CHECK: ${{ matrix.check }}
+          # Every gate check but docs, which runs as its own job (repo-docs.yml) on public repos only.
+          # yamllint disable-line rule:line-length
+          CHECKS: "secrets,paths,control-chars,style,test-markers,claims,packaging,licence,ci-hygiene,deps,security,log-redaction,consistency,mutation,bandit,semgrep,branch-protection"
           BASE_REF: ${{ github.base_ref }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           EVENT: ${{ github.event_name }}
@@ -164,13 +133,15 @@ jobs:
           SAST: ${{ inputs.sast }}
         run: |
           set -euo pipefail
-          # This step's whole log is gate output: no command here may pass on failure.
-          if [ "$SAST" != "true" ] && { [ "$CHECK" = "bandit" ] || [ "$CHECK" = "semgrep" ]; }; then
-            echo "::notice title=merge gate: ${CHECK}::skipped by the caller (sast: false); a local gate run still judges it"
-            exit 0
+          # This step's whole log is gate output: no command here may pass on failure. The gate's own exit
+          # code is the verdict (0 green, 1 red, 2 cannot tell), so any non-zero fails the job.
+          checks="$CHECKS"
+          if [ "$SAST" != "true" ]; then
+            echo "::notice title=merge gate: bandit, semgrep::skipped by the caller (sast: false); a local gate run still judges them"
+            checks="$(echo "$checks" | tr ',' '\n' | grep -vxE 'bandit|semgrep' | paste -sd, -)"
           fi
           git config --global --add safe.directory "$PWD"
-          args=(run --repo . --only "$CHECK" --deep --repo-slug "$SLUG" --json "${RUNNER_TEMP}/gate-${CHECK}.json")
+          args=(run --repo . --only "$checks" --deep --repo-slug "$SLUG" --json "${RUNNER_TEMP}/gate.json")
           # The change the secrets check judges (repo-merge-gate.md SEC-4): a PR against its base; a push to
           # the default branch against the commit it replaced; anything else against the default branch.
           # A base that does not resolve is cannot tell (exit 2), never a pass.
@@ -194,41 +165,48 @@ jobs:
     with:
       check-em-dash: false
       run-gitleaks: false
+      # no runs-on: docs runs on public repos only, which never use the self-hosted runners (hosted is free there)
 
+  # The test suites need only the detect output, which is set before any check runs, so they still run
+  # when a check fails (always()): a red gate reports its test results too.
   python-tests:
     name: Merge gate (python tests)
-    needs: detect
-    if: ${{ needs.detect.outputs.python == 'true' && inputs.python-ci != 'skip' }}
+    needs: checks
+    if: ${{ always() && needs.checks.outputs.python == 'true' && inputs.python-ci != 'skip' }}
     uses: ./.github/workflows/reusable-python-ci.yml
     permissions:
       contents: read
+    with:
+      runs-on: ${{ inputs.runs-on }}
 
   node-tests:
     name: Merge gate (node tests)
-    needs: detect
-    if: ${{ needs.detect.outputs.node == 'true' && inputs.node-ci != 'skip' }}
+    needs: checks
+    if: ${{ always() && needs.checks.outputs.node == 'true' && inputs.node-ci != 'skip' }}
     uses: ./.github/workflows/reusable-node-ci.yml
     permissions:
       contents: read
+    with:
+      runs-on: ${{ inputs.runs-on }}
 
   gate-all:
     name: Merge gate all
-    needs: [detect, gate, docs, python-tests, node-tests]
+    needs: [checks, docs, python-tests, node-tests]
     if: ${{ always() }}
-    runs-on: ${{ inputs.runs-on }}
+    runs-on: ${{ startsWith(inputs.runs-on, '[') && fromJSON(inputs.runs-on) || inputs.runs-on }}
     permissions: {}
     steps:
       - name: Fail unless every job that should run succeeded
         env:
           NEEDS: ${{ toJSON(needs) }}
-          PY: ${{ needs.detect.outputs.python == 'true' && inputs.python-ci != 'skip' }}
-          NODE: ${{ needs.detect.outputs.node == 'true' && inputs.node-ci != 'skip' }}
+          PY: ${{ needs.checks.outputs.python == 'true' && inputs.python-ci != 'skip' }}
+          NODE: ${{ needs.checks.outputs.node == 'true' && inputs.node-ci != 'skip' }}
           PUBLIC: ${{ github.event.repository.visibility != 'private' }}
         run: |
           python3 - <<'PY'
           import json, os, sys
           needs = json.loads(os.environ["NEEDS"])
-          expected = {"detect": True, "gate": True, "docs": os.environ["PUBLIC"] == "true",
+          expected = {"checks": True, "docs": os.environ["PUBLIC"] == "true",
                       "python-tests": os.environ["PY"] == "true", "node-tests": os.environ["NODE"] == "true"}
           bad = []
           for job, should_run in expected.items():
@@ -239,6 +217,8 @@ jobs:
                   bad.append(f"{job}: skipped but should have run")
               elif res == "success" or res == "skipped":
                   print(f"{job}: {res}")
+              else:
+                  bad.append(f"{job}: unknown result {res!r}")
           for b in bad:
               print(f"::error::merge gate: {b}")
           sys.exit(1 if bad else 0)

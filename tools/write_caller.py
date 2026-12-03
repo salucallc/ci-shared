@@ -75,10 +75,9 @@ def render_gate(branch: str, sha: str) -> str:
         "# The standard: saluca-handoff KB/workflows/repo-merge-gate.md. Require 'gate / Merge gate all'.",
         "name: merge-gate",
         "",
+        f"# No push run on {branch}: the PR run on the same tree decided (2026-12-02, Actions minutes).",
         "on:",
         "  pull_request:",
-        "  push:",
-        f"    branches: [{branch}]",
         "  workflow_dispatch:",
         "",
         "concurrency:",
@@ -93,6 +92,8 @@ def render_gate(branch: str, sha: str) -> str:
         f"    uses: {WF}/merge-gate.yml@{sha}",
         "    with:",
         f"      gate-ref: {sha}",
+        "      # org variable: nas00 = self-hosted runners; unset = GitHub-hosted (KB/workflows/ci-self-hosted-runner.md)",
+        "      runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}",
     ]) + "\n"
 
 
