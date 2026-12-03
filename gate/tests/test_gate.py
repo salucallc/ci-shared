@@ -1395,7 +1395,7 @@ class GateConfig(Base):
     def test_a_check_that_did_not_run_cannot_call_an_entry_fixed(self):
         """THE FOURTEEN FALSE WARNINGS.
 
-        merge-gate.yml gives every check its own job and runs `--only <check>`, so the
+        merge-gate.yml gave every check its own job (until 2026-12-02) and ran `--only <check>`, so the
         findings in a baseline that belong to other checks are never loaded. Treating
         them as "fixed" told every consumer repo, on every run, that debt it still owed
         had been paid. The twin below is the case the warning exists for.
@@ -1487,9 +1487,11 @@ def baseline_entries(repo: GateRepo) -> list[dict]:
 
 
 def matrix_checks(text: str) -> list[str]:
+    """The checks merge-gate.yml runs. Since 2026-12-02 that is ONE job over a CHECKS list; it was one matrix job
+    per check, about 20 billed minutes a run on a private repo."""
     import re
-    m = re.search(r"check: \[([^\]]*)\]", text)
-    return [c.strip() for c in m.group(1).replace("\n", " ").split(",")] if m else []
+    m = re.search(r'\n\s+CHECKS: "([^"]*)"', text)
+    return [c.strip() for c in m.group(1).split(",") if c.strip()] if m else []
 
 
 class Bandit(Base):
@@ -1867,12 +1869,22 @@ class SastCiParity(unittest.TestCase):
         checks = matrix_checks(text)
         self.assertIn("bandit", checks)
         self.assertIn("semgrep", checks)
-        # the matrix step is `python -m gate run --only "$CHECK"`, which applies .gate-baseline.json
-        self.assertIn('args=(run --repo . --only "$CHECK"', text)
+        # the checks step is `python -m gate run --only "$checks"`, which applies .gate-baseline.json
+        self.assertIn('args=(run --repo . --only "$checks"', text)
         uses = re.findall(r"uses:\s*(\S+)", text)
         self.assertFalse([u for u in uses if "reusable-sast-python" in u or "reusable-semgrep" in u], uses)
-        # and CI installs the pin from the gate code, not a second copy of it
-        self.assertIn("s.BANDIT_VERSION if os.environ['CHECK'] == 'bandit' else s.SEMGREP_VERSION", text)
+        # and CI installs the pins with the gate's own bootstrap, not a second copy of them
+        self.assertIn("python -m gate bootstrap", text)
+
+    def test_the_gate_is_one_checks_job_not_a_matrix(self):
+        """2026-12-02: 17 matrix jobs + detect + fan-in billed ~20 minutes per run (each job rounds up to a minute)
+        and spent the org's included minutes in two days. Keep the checks in ONE job."""
+        import re
+        text = (self.WF / "merge-gate.yml").read_text(encoding="utf-8")
+        self.assertNotIn("matrix:", text)
+        jobs = re.findall(r"^  ([a-z][a-z-]*):\n", text.split("\njobs:\n", 1)[1], flags=re.M)
+        self.assertEqual(jobs, ["checks", "docs", "python-tests", "node-tests", "gate-all"])
+        self.assertIn("name: Merge gate all", text)  # the one required status check, "gate / Merge gate all"
 
     def test_every_gate_check_is_a_ci_job(self):
         sys.path.insert(0, str(ROOT))

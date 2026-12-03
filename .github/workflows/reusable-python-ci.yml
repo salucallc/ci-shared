@@ -60,7 +60,7 @@ on:
         required: false
         default: 20
       runs-on:
-        description: "Runner image."
+        description: "Runner: one label (ubuntu-24.04, nas00) or a JSON list of labels."
         type: string
         required: false
         default: ubuntu-24.04
@@ -70,7 +70,7 @@ permissions: {}
 jobs:
   python-ci:
     name: Python CI
-    runs-on: ${{ inputs.runs-on }}
+    runs-on: ${{ startsWith(inputs.runs-on, '[') && fromJSON(inputs.runs-on) || inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
       contents: read
