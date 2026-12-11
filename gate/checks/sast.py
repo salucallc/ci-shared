@@ -36,6 +36,8 @@ import threading
 import time
 from pathlib import Path
 
+from .. import hostslot
+from ..hostslot import pid_alive as _pid_alive
 from ..core import BLOCK, WARN, Repo, Result
 
 # The pins. merge-gate.yml installs exactly these (it reads them from this file), and a unit test
@@ -256,33 +258,6 @@ def heartbeat(cmd: list[str]):
     finally:
         stop.set()
         shutil.rmtree(f.parent, ignore_errors=True)
-
-
-def _pid_alive(pid: int) -> bool:
-    """Is `pid` a running process? Cannot tell counts as alive: a live gate's scan must never be removed."""
-    if pid <= 0:
-        return False
-    if platform.system() == "Windows":
-        try:
-            import ctypes
-            k32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
-            h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-            if not h:
-                return k32.GetLastError() == 5  # access denied: it exists
-            try:
-                code = ctypes.c_ulong()
-                return bool(k32.GetExitCodeProcess(h, ctypes.byref(code))) and code.value == 259  # STILL_ACTIVE
-            finally:
-                k32.CloseHandle(h)
-        except Exception:  # noqa: BLE001
-            return True
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except OSError:
-        return True
-    return True
 
 
 def reap_orphan_scans(docker: str, now: float | None = None) -> list[str]:
@@ -526,6 +501,15 @@ def run_semgrep(repo: Repo, opts) -> Result:
         return r.cannot(str(e))
     if not cmd:
         return r.cannot(why)
+    # One heavy stage at a time on the host (2026-12-10): two gates' scans together held the desk machine at 100 %.
+    try:
+        with hostslot.host_slot("semgrep", str(repo.root)):
+            return _scan(repo, r, cmd, argv, tracked)
+    except hostslot.SlotUnavailable as e:
+        return r.cannot(f"semgrep not run: {e}")
+
+
+def _scan(repo: Repo, r: Result, cmd: list[str], argv: list[str], tracked: set[str]) -> Result:
     if _container_name(cmd):
         reaped = reap_orphan_scans(cmd[0])
         if reaped:

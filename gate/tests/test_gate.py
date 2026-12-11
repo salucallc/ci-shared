@@ -30,6 +30,21 @@ GIT_ID = ["-c", "user.email=gate-test@example.invalid", "-c", "user.name=gate te
           "-c", "core.autocrlf=false"]
 
 
+def setUpModule():
+    """The in-process semgrep and mutation tests take the host slot (gate/hostslot.py). Give them a private slot
+    directory so the suite neither waits behind nor blocks a real gate on the same machine."""
+    from gate import hostslot
+    global _SLOT_TD
+    _SLOT_TD = tempfile.TemporaryDirectory(prefix="gate-test-slots-")
+    hostslot.SLOT_DIR = Path(_SLOT_TD.name)
+
+
+def tearDownModule():
+    from gate import hostslot
+    hostslot.SLOT_DIR = None
+    _SLOT_TD.cleanup()
+
+
 def rnd(n: int = 24) -> str:
     return "".join(_rnd.choice("ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789") for _ in range(n))
 
