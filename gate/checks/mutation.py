@@ -20,6 +20,7 @@ import shlex
 import subprocess
 from pathlib import Path
 
+from .. import hostslot
 from ..core import BLOCK, WARN, Repo, Result
 
 FLIP = {ast.Eq: ast.NotEq, ast.NotEq: ast.Eq, ast.Lt: ast.GtE, ast.GtE: ast.Lt, ast.Gt: ast.LtE, ast.LtE: ast.Gt,
@@ -64,6 +65,15 @@ def run(repo: Repo, opts) -> Result:
         return r.na("no [mutation] targets in .gate.toml (opt-in; the PR checklist asks for a failing-first test instead)")
     if getattr(opts, "fast", False):
         return r.na("skipped in fast mode")
+    # The install plus up to max-mutants full test runs per target: a heavy stage, so it holds the host slot.
+    try:
+        with hostslot.host_slot("mutation", str(repo.root)):
+            return _mutate(repo, r, cfg, targets)
+    except hostslot.SlotUnavailable as e:
+        return r.cannot(f"mutation not run: {e}")
+
+
+def _mutate(repo: Repo, r: Result, cfg: dict, targets: list[str]) -> Result:
     cmd = shlex.split(cfg.get("test-command", "python -m pytest -q -x"))
     limit = int(cfg.get("max-mutants", 8))
     if cfg.get("install-command"):

@@ -257,6 +257,16 @@ cannot outlive it: it runs under a guard that kills semgrep when the gate's hear
 stops for 3 minutes, the gate removes it on any exit it can see (error, Ctrl-C, SIGTERM, Ctrl-Break), and every run
 first removes labelled scans (`saluca-gate=semgrep`) whose owner process is gone or that outlived the 1 hour cap.
 
+**One heavy stage at a time on a host, below normal priority (2026-12-10).** The 4-core cap is per scan, and two
+agents' gates on Cristian's desk machine ran two scans at once and held the CPU at 100 %. The semgrep scan and the
+mutation smoke now run only while they hold a host slot: an OS file lock (flock, or msvcrt on Windows) in
+`C:/ProgramData/saluca-gate/host-slots` or `/tmp/saluca-gate-host-slots`, one slot per host. The kernel releases the lock
+when its holder dies, so a killed gate never keeps it. A gate that has to wait prints
+`waiting for host slot held by pid X`, and after 2 hours without a slot the check is cannot tell (exit 2), never a pass.
+`GATE_HOST_SLOTS` and `GATE_HOST_SLOT_WAIT` may only lower those limits, and the lock directory is not configurable. The
+gate also drops itself to below normal priority (nice 10 on Linux) before any check runs, and every child it starts
+inherits that.
+
 **When a consumer moves its pin past this change:** run
 `python <ci-shared>/tools/gate.py run --repo . --only bandit,semgrep`. Fix what is real, annotate
 reviewed false positives inline with a reason, and record the rest with

@@ -31,6 +31,7 @@ from pathlib import Path
 
 from .checks import (ci_hygiene, claims, consistency, control_chars, deps, docs, licence, log_redaction, mutation,
                      packaging, paths, sast, secrets, security, style, test_markers)
+from . import hostslot
 from .core import BLOCK, CANNOT, CI_ONLY, FAIL, NA, PASS, WARN, WARN_S, Repo, Result
 
 CHECKS = {  # name: (runner, requirement ids, kind)
@@ -510,6 +511,9 @@ def main(argv: list[str] | None = None) -> int:
     if a.command == "baseline" and a.semgrep_scope != "full":
         print("gate: `baseline` needs the full semgrep scope; a PR-light scan cannot record the debt", file=sys.stderr)
         return 2
+    # Below normal priority (nice on POSIX) before any check starts a child: they all inherit it, so the person at
+    # the keyboard wins under contention (2026-12-10). Never raised, only lowered.
+    print(f"gate: {hostslot.lower_priority()}", file=sys.stderr)
     results = run_checks(repo, names, a)
     if a.command == "baseline":
         return write_baseline(repo, results, cfg, today)
