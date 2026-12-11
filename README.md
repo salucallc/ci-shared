@@ -260,7 +260,8 @@ first removes labelled scans (`saluca-gate=semgrep`) whose owner process is gone
 **One heavy stage at a time on a host, below normal priority (2026-12-10).** The 4-core cap is per scan, and two
 agents' gates on Cristian's desk machine ran two scans at once and held the CPU at 100 %. The semgrep scan and the
 mutation smoke now run only while they hold a host slot: an OS file lock (flock, or msvcrt on Windows) in
-`C:/ProgramData/saluca-gate/host-slots` or `/tmp/saluca-gate-host-slots`, one slot per host. The kernel releases the lock
+`C:/ProgramData/saluca-gate/host-slots` (every user's gates) or `/tmp/saluca-gate-host-slots` (created 0700 and
+refused unless owned by the user, so on POSIX it is one user's gates), one slot per host. The kernel releases the lock
 when its holder dies, so a killed gate never keeps it. A gate that has to wait prints
 `waiting for host slot held by pid X`, and after 2 hours without a slot the check is cannot tell (exit 2), never a pass.
 `GATE_HOST_SLOTS` and `GATE_HOST_SLOT_WAIT` may only lower those limits, and the lock directory is not configurable. The

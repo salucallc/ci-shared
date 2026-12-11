@@ -159,7 +159,7 @@ class HostSlot(unittest.TestCase):
 
     def test_a_stale_holder_record_with_no_lock_does_not_block(self):
         """A holder record left on disk by a dead pid, with nobody holding the lock, is no obstacle."""
-        self.dir.mkdir(parents=True)
+        self.dir.mkdir(parents=True, mode=0o700)  # what _ensure_dir requires on POSIX
         (self.dir / "slot-0.lock").write_bytes(b"")
         (self.dir / "slot-0.holder.json").write_text(json.dumps({"pid": 999999, "stage": "x", "since": 0}),
                                                       encoding="utf-8")

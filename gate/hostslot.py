@@ -59,7 +59,12 @@ class SlotUnavailable(RuntimeError):
 def slot_dir() -> Path:
     if SLOT_DIR is not None:
         return SLOT_DIR
-    return (_common_app_data() / "saluca-gate" / "host-slots") if IS_WINDOWS else Path("/tmp/saluca-gate-host-slots")
+    if IS_WINDOWS:
+        return _common_app_data() / "saluca-gate" / "host-slots"
+    # nosec B108: a fixed, well-known name is the point (every gate on the host must find the same locks). _ensure_dir
+    # creates it 0700 and refuses it unless it is a real directory (not a symlink) owned by this user, so nobody else
+    # can plant a file or a link in it.
+    return Path("/tmp/saluca-gate-host-slots")  # nosec B108
 
 
 
@@ -176,12 +181,19 @@ def _read_holders(d: Path, n: int, settle: float = 1.0) -> list[str]:
 
 def _ensure_dir(d: Path) -> None:
     try:
-        d.mkdir(parents=True, exist_ok=True)
-        if not IS_WINDOWS:
-            with contextlib.suppress(OSError):
-                os.chmod(d, 0o1777)  # shared by every user on the host, like /tmp itself
+        d.mkdir(parents=True, exist_ok=True, mode=0o700)
     except OSError as e:
         raise SlotUnavailable(f"cannot create the host slot directory {d}: {e}") from None
+    if not IS_WINDOWS:
+        # In a world-writable parent another user could pre-create the directory, or a link in its place, and plant
+        # links where the locks and holder records go. So it must be a real directory owned by this user and closed to
+        # others; anything else is cannot tell. (On POSIX the slot is therefore shared by the gates of ONE user, which
+        # is every gate on a CI runner.)
+        st = os.lstat(d)
+        import stat as _stat
+        if not _stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+            raise SlotUnavailable(f"refusing the host slot directory {d}: it must be a directory owned by uid "
+                                  f"{os.getuid()} with mode 0700 (it is uid {st.st_uid}, mode {oct(st.st_mode)})")
 
 
 @contextlib.contextmanager
